@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tensile Test Analyzer</title>
+<style>
+:root{color-scheme:light;--ink:#12272e;--muted:#4a656c;--accent:#005f59;--line:#d7e4e4;--paper:#fff;--bg:#edf4f4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:36px clamp(16px,4vw,56px)}
+h1,h2,h3,p{margin:0} h1{font-size:clamp(1.85rem,4vw,3rem);line-height:1.12;letter-spacing:-.035em} h2{font-size:1.2rem} h3{font-size:.98rem}
+header{margin-bottom:25px} header p{color:var(--muted);margin-top:9px}
+.layout{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(275px,1fr);gap:20px;align-items:start}
+.panel{background:var(--paper);padding:clamp(16px,2.5vw,26px);border:1px solid var(--line);border-radius:16px;box-shadow:0 5px 18px #12312e09}
+.left{display:grid;gap:16px;min-width:0}
+.upload{border:1px dashed #8cabaa;border-radius:12px;background:#f0f8f7;padding:18px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.upload strong,.upload small{display:block}.upload small{color:var(--muted);overflow-wrap:anywhere}
+button,.pick{background:var(--accent);color:white;border:1px solid transparent;border-radius:8px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+input[type=file]:focus-visible+.pick{outline:3px solid #005f5970;outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:12px;margin:12px 0}
+.controls label{display:grid;align-content:start;gap:4px;font-size:.875rem;font-weight:600}
+.controls input,.controls select{width:100%;min-width:0;padding:7px 8px;border:1px solid #a7bdbd;border-radius:7px;background:white;color:var(--ink);font:inherit}
+details{border-top:1px solid var(--line);padding-top:10px;margin-top:12px}summary{cursor:pointer;font-weight:600}
+small,.hint{font-size:.875rem;color:var(--muted)} .hint{margin-top:8px}
+[hidden]{display:none!important}
+#status{overflow-wrap:anywhere}
+.error{color:#9b3027}
+.plot-tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.plot-tools button{padding:6px 10px;font-size:.875rem;background:white;color:var(--accent);border-color:#8cabaa}.plot-tools button[aria-pressed=true]{background:var(--accent);color:white}#chart[data-picking=true]{cursor:crosshair}
+#chart{width:100%;height:330px;display:block;margin-top:6px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;color:var(--muted);font-size:.875rem}.legend span::before{content:"";display:inline-block;width:14px;height:3px;margin-right:5px;vertical-align:middle;background:#00746d}.legend span:nth-child(2)::before{background:#a75c00}.legend span:nth-child(3)::before{background:#477da2}
+.result{border-top:1px solid var(--line);padding:16px 0}.result:first-of-type{margin-top:12px}.result:last-of-type{padding-bottom:0}
+.value{font-size:1.8rem;line-height:1.25;font-weight:650;color:var(--accent);margin:4px 0;font-variant-numeric:tabular-nums}
+.value[data-missing=true]{font-size:1.12rem;line-height:1.8;color:#805525}
+.note{font-size:.875rem;color:var(--muted);overflow-wrap:anywhere}
+@media(max-width:760px){.layout{grid-template-columns:1fr}.left{display:contents}.panel.results{grid-row:2}#chart{height:285px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Tensile Test Analyzer</h1><p>Calculate yield strength, UTS, and ductility after the YS point from an Excel or CSV tensile-test file. Files are read in your browser.</p></header>
+<div class="layout">
+<div class="left">
+<section class="panel" aria-label="Workbook and analysis settings">
+<div class="upload">
+<input id="file" type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"><label for="file" class="pick">Choose data file</label>
+<div><strong>Excel (.xlsx) or CSV (.csv)</strong><small id="status" aria-live="polite">Choose a file to start.</small></div>
+</div>
+<form id="settings" hidden>
+<div class="controls">
+<label>Worksheet<select id="sheet"></select></label>
+<label>First data row<input id="first" type="number" min="1" required></label>
+<label>Strain column<input id="strain" maxlength="3" required></label>
+<label>Strain units<select id="units"><option value="fraction">Fraction (0.002)</option><option value="percent">Percent (0.2)</option></select></label>
+<label>Stress column (MPa)<input id="stress" maxlength="3" required></label>
+</div>
+<div class="controls">
+<label>Fit start row<input id="fitFirst" type="number" min="1" required></label>
+<label>Fit end row<input id="fitLast" type="number" min="1" required></label>
+<label>YS method<select id="yieldMethod"><option value="offset">0.2% offset intersection</option><option value="fitEnd">Elastic fit endpoint</option><option value="manual">Selected YS point</option></select></label>
+<label>YS point row<input id="yieldRow" type="number" min="1" placeholder="Pick on the plot"></label>
+</div>
+<p class="hint">Verify that the fit rows cover the linear elastic region. Ductility is the last numeric strain minus the YS-point strain, expressed as a percentage.</p>
+<button type="submit" style="margin-top:12px">Calculate</button>
+<p id="analysisError" class="hint error" role="alert"></p>
+</form>
+</section>
+<section class="panel" aria-labelledby="chart-title">
+<h2 id="chart-title">Stress–strain curve</h2>
+<div id="plotTools" class="plot-tools" hidden>
+<button id="pickFit" type="button" aria-pressed="false">Pick elastic range</button>
+<button id="pickYield" type="button" aria-pressed="false">Pick YS point</button>
+<button id="zoomFit" type="button" aria-pressed="false">Zoom early strain</button>
+</div>
+<p id="pickInfo" class="hint" aria-live="polite"></p>
+<canvas id="chart" role="img" aria-label="Engineering stress in MPa against engineering strain in percent"></canvas>
+<div class="legend"><span>Matched stress and strain</span><span>0.2% offset line / YS point</span><span>Elastic fit points</span></div>
+<p id="fitInfo" class="hint" aria-live="polite">Load a file to plot the measured curve.</p>
+</section>
+</div>
+<aside class="panel results" aria-labelledby="results-title" aria-live="polite">
+<h2 id="results-title">Results</h2>
+<div class="result"><h3 id="yieldTitle">0.2% offset yield strength</h3><div class="value" id="yieldValue">—</div><p class="note" id="yieldNote">MPa</p></div>
+<div class="result"><h3>Ultimate tensile strength</h3><div class="value" id="utsValue">—</div><p class="note" id="utsNote">MPa</p></div>
+<div class="result"><h3>Ductility after YS</h3><div class="value" id="ductilityValue">—</div><p class="note" id="ductilityNote">%</p></div>
+</aside>
+</div>
+</main>
+<script>
+"use strict";
+
+const $ = id => document.getElementById(id);
+const get = (rows, row, col) => rows.get(row)?.get(col);
+const number = value => typeof value === "number" && Number.isFinite(value);
+const column = id => $(id).value.trim().toUpperCase();
+const rowValue = id => Number($(id).value);
+const decimal = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let sheets = [], currentRows = null, chartData = null, request = 0;
+let pickMode = "", firstFitPoint = null, zoomEarly = false, plot = null;
+
+// Excel workbooks are ZIP containers. Use the central directory so data descriptors are supported.
+function zipReader(buffer) {
+  const view = new DataView(buffer), bytes = new Uint8Array(buffer), entries = new Map();
+  const u16 = offset => view.getUint16(offset, true), u32 = offset => view.getUint32(offset, true);
+  const decoder = new TextDecoder();
+  let end = bytes.length - 22;
+  while (end >= Math.max(0, bytes.length - 65557)) {
+    if (u32(end) === 0x06054b50 && end + 22 + u16(end + 20) === bytes.length) break;
+    end--;
+  }
+  if (end < Math.max(0, bytes.length - 65557)) throw Error("This file is not a readable Excel .xlsx workbook.");
+  let offset = u32(end + 16);
+  for (let i = 0; i < u16(end + 10); i++) {
+    if (u32(offset) !== 0x02014b50) throw Error("The workbook ZIP directory is invalid.");
+    const size = u16(offset + 28);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + size));
+    entries.set(name, { method: u16(offset + 10), packed: u32(offset + 20), size: u32(offset + 24), from: u32(offset + 42) });
+    offset += 46 + size + u16(offset + 30) + u16(offset + 32);
+  }
+  return async name => {
+    const entry = entries.get(name);
+    if (!entry) return null;
+    if (entry.size > 32 * 1024 * 1024) throw Error("A workbook section exceeds the 32 MB analysis limit.");
+    const at = entry.from;
+    if (u32(at) !== 0x04034b50) throw Error("The workbook ZIP entry is invalid.");
+    const start = at + 30 + u16(at + 26) + u16(at + 28);
+    const data = bytes.subarray(start, start + entry.packed);
+    let xmlBytes = data;
+    if (entry.method === 8) {
+      if (!globalThis.DecompressionStream) throw Error("Open the app in a current version of Chrome, Edge, Firefox, or Safari.");
+      const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+      xmlBytes = new Uint8Array(entry.size);
+      let length = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (length + value.length > xmlBytes.length) throw Error("A workbook entry exceeds its declared size.");
+          xmlBytes.set(value, length);
+          length += value.length;
+        }
+      } finally { await reader.cancel(); }
+      if (length !== entry.size) throw Error("A workbook entry is incomplete.");
+    } else if (entry.method !== 0) throw Error("Unsupported workbook compression.");
+    const doc = new DOMParser().parseFromString(decoder.decode(xmlBytes), "application/xml");
+    if (doc.querySelector("parsererror")) throw Error("A workbook XML section could not be read.");
+    return doc;
+  };
+}
+
+function tags(node, name) {
+  return [...(node?.getElementsByTagNameNS("*", name) ?? [])];
+}
+function textOf(node) { return tags(node, "t").map(element => element.textContent).join(""); }
+async function workbook(file) {
+  if (file.size > 24 * 1024 * 1024) throw Error("Choose a workbook under 24 MB.");
+  const xml = zipReader(await file.arrayBuffer());
+  const book = await xml("xl/workbook.xml"), relations = await xml("xl/_rels/workbook.xml.rels");
+  const links = new Map(tags(relations, "Relationship").map(link => [link.getAttribute("Id"), link]));
+  const shared = tags(await xml("xl/sharedStrings.xml"), "si").map(textOf);
+  const result = [];
+  for (const sheet of tags(book, "sheet")) {
+    const id = [...sheet.attributes].find(attr => attr.localName === "id")?.value;
+    const link = links.get(id);
+    if (!link?.getAttribute("Type")?.endsWith("/worksheet")) continue;
+    const path = new URL(link.getAttribute("Target"), "https://local.invalid/xl/workbook.xml");
+    if (path.origin !== "https://local.invalid") continue;
+    const name = sheet.getAttribute("name");
+    result.push({ name, read: async () => {
+      const rows = new Map();
+      rows.formulas = new Map();
+      const doc = await xml(path.pathname.slice(1));
+      if (!doc) throw Error("The selected worksheet is missing.");
+      for (const row of tags(doc, "row")) {
+        const cells = new Map();
+        for (const cell of tags(row, "c")) {
+          const address = /^([A-Z]+)([1-9][0-9]*)$/.exec(cell.getAttribute("r"));
+          if (!address) continue;
+          const formula = tags(cell, "f")[0]?.textContent;
+          if (formula) rows.formulas.set(cell.getAttribute("r"), formula);
+          const type = cell.getAttribute("t"), value = tags(cell, "v")[0]?.textContent;
+          if (type === "inlineStr") cells.set(address[1], textOf(cell));
+          else if (type === "s") cells.set(address[1], shared[Number(value)]);
+          else if (type === "str") cells.set(address[1], value);
+          else if ((!type || type === "n") && value?.trim() && Number.isFinite(Number(value))) cells.set(address[1], Number(value));
+        }
+        if (cells.size) rows.set(Number(row.getAttribute("r")), cells);
+      }
+      return rows;
+    } });
+  }
+  if (!result.length) throw Error("The workbook contains no readable worksheets.");
+  return result;
+}
+
+function csvRecords(text, separator, limit = Infinity) {
+  const records = [];
+  let row = [], value = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch !== '"') value += ch;
+      else if (text[i + 1] === '"') { value += '"'; i++; }
+      else quoted = false;
+    } else if (ch === '"' && !value.trim()) {
+      value = "";
+      quoted = true;
+    } else if (ch === separator) {
+      row.push(value);
+      value = "";
+    } else if (ch === "\r" || ch === "\n") {
+      row.push(value);
+      records.push(row);
+      if (records.length >= limit) return records;
+      row = [];
+      value = "";
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+    } else value += ch;
+  }
+  if (quoted) throw Error("A CSV field has an unclosed quotation mark.");
+  if (row.length || value.length) records.push([...row, value]);
+  return records;
+}
+
+function excelColumn(index) {
+  let name = "";
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
+    name = String.fromCharCode(65 + (n - 1) % 26) + name;
+  }
+  return name;
+}
+
+async function csvFile(file) {
+  if (file.size > 24 * 1024 * 1024) throw Error("Choose a CSV under 24 MB.");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const encoding = bytes[0] === 255 && bytes[1] === 254 ? "utf-16le"
+    : bytes[0] === 254 && bytes[1] === 255 ? "utf-16be" : "utf-8";
+  let text = new TextDecoder(encoding).decode(bytes);
+  text = text.replace(/^\uFEFF/, "");
+  const declaration = /^sep=([,;\t])(?:\r\n|\r|\n|$)/i.exec(text);
+  if (declaration) text = text.slice(declaration[0].length);
+  const separators = [",", ";", "\t"];
+  let separator = declaration?.[1];
+  if (!separator) {
+    let best = -Infinity;
+    for (const candidate of separators) {
+      let sample;
+      try { sample = csvRecords(text, candidate, 30); }
+      catch { continue; }
+      const widths = new Map();
+      for (const row of sample) if (row.length > 1) widths.set(row.length, (widths.get(row.length) || 0) + 1);
+      const matchesHeaders = sample.some(row =>
+        row.some(value => /\bstrain\b/i.test(value)) && row.some(value => /\bstress\b/i.test(value)) &&
+        row.findIndex(value => /\bstrain\b/i.test(value)) !== row.findIndex(value => /\bstress\b/i.test(value)));
+      const forceHeader = sample.some(row =>
+        row.length > 1 && row.some(value => /\b(force|load)\b/i.test(value)) &&
+        row.some(value => /\b(time|displacement|extension)\b/i.test(value)));
+      const score = (matchesHeaders || forceHeader ? 10000 : 0) + Math.max(0, ...widths.values()) * 100 + widths.size * -1;
+      if (score > best) { best = score; separator = candidate; }
+    }
+  }
+  if (!separator) throw Error("The CSV could not be parsed. Check the delimiter and quotation marks.");
+  const rows = new Map();
+  for (const [index, fields] of csvRecords(text, separator).entries()) {
+    const cells = new Map();
+    for (const [i, field] of fields.entries()) {
+      const value = field.trim();
+      if (!value) continue;
+      const normalized = separator === "," ? value : value.replace(/^(\+?-?\d*),(\d+(?:e[+-]?\d+)?)$/i, "$1.$2");
+      const numeric = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(normalized) && Number.isFinite(Number(normalized));
+      cells.set(excelColumn(i), numeric ? Number(normalized) : value);
+    }
+    if (cells.size) rows.set(index + 1, cells);
+  }
+  if (!rows.size) throw Error("The CSV file is empty.");
+  return [{ name: "CSV data", read: async () => rows }];
+}
+function pairedPoints(rows, start, strain, stress, units) {
+  const factor = units === "percent" ? 0.01 : 1;
+  return [...rows.entries()].flatMap(([row, cells]) => {
+    const x = cells.get(strain), y = cells.get(stress);
+    return row >= start && number(x) && number(y) ? [{ row, x: x * factor, y }] : [];
+  }).sort((a, b) => a.row - b.row);
+}
+
+function regression(points) {
+  if (points.length < 3) return null;
+  const mean = key => points.reduce((sum, p) => sum + p[key], 0) / points.length;
+  const x = mean("x"), y = mean("y");
+  const xx = points.reduce((sum, p) => sum + (p.x - x) ** 2, 0);
+  const xy = points.reduce((sum, p) => sum + (p.x - x) * (p.y - y), 0);
+  const yy = points.reduce((sum, p) => sum + (p.y - y) ** 2, 0);
+  if (xx === 0 || yy === 0 || xy <= 0) return null;
+  const slope = xy / xx;
+  return { slope, intercept: y - slope * x, r2: Math.min(1, xy * xy / (xx * yy)) };
+}
+function offsetStress(x, fit) { return fit.slope * (x - 0.002) + fit.intercept; }
+function offsetYield(points, fit, fitEnd) {
+  const gap = p => p.y - offsetStress(p.x, fit);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    if (a.row < fitEnd || b.x <= a.x) continue;
+    const da = gap(a), db = gap(b);
+    if (da >= 0 && db <= 0 && da !== db) {
+      const t = da / (da - db);
+      const x = a.x + t * (b.x - a.x), y = a.y + t * (b.y - a.y);
+      if (y > 0 && x >= 0.002 - fit.intercept / fit.slope) return { x, y, from: a.row, to: b.row };
+    }
+  }
+  return null;
+}
+function peak(points) { return points.reduce((best, p) => !best || p.y > best.y ? p : best, null); }
+
+function setResult(key, value, unit, detail) {
+  $(key + "Value").textContent = value === null ? "Undetermined" : decimal.format(value) + unit;
+  $(key + "Value").dataset.missing = String(value === null);
+  $(key + "Note").textContent = detail;
+}
+function resetResults() {
+  for (const [name, unit] of [["yield", "MPa"], ["uts", "MPa"], ["ductility", "%"]]) {
+    $(name + "Value").textContent = "—";
+    $(name + "Value").dataset.missing = "false";
+    $(name + "Note").textContent = unit;
+  }
+}
+
+function strainLabel(value) { return Number(value.toPrecision(7)).toString(); }
+
+function calculate() {
+  $("analysisError").textContent = "";
+  resetResults();
+  chartData = null;
+  $("fitInfo").textContent = "Save recalculated Excel formulas if the worksheet contains missing cached values.";
+  try {
+    const rows = currentRows;
+    const points = pairedPoints(rows, rowValue("first"), column("strain"), column("stress"), $("units").value);
+    const stressCol = column("stress");
+    const stresses = [...rows.entries()].flatMap(([row, cells]) => {
+      const y = cells.get(stressCol);
+      return row >= rowValue("first") && number(y) ? [{ row, y }] : [];
+    });
+    const maximum = peak(stresses);
+    const fitEnd = rowValue("fitLast"), fitStart = rowValue("fitFirst");
+    const fit = regression(points.filter(p => p.row >= fitStart && p.row <= fitEnd));
+    const loadingPoints = points.slice(0, points.indexOf(peak(points)) + 1);
+    const method = $("yieldMethod").value;
+    const fitEndpoint = points.filter(p => p.row >= fitStart && p.row <= fitEnd).at(-1);
+    const yieldPoint = method === "manual" ? points.find(p => p.row === rowValue("yieldRow")) :
+      method === "fitEnd" ? fitEndpoint : fit && offsetYield(loadingPoints, fit, fitEnd);
+    $("yieldTitle").textContent = method === "offset" ? "0.2% offset yield strength" : "Yield strength at selected point";
+    const yieldNote = yieldPoint ? (method === "offset" ?
+      `Offset intersection interpolated between rows ${yieldPoint.from} and ${yieldPoint.to}.` :
+      `Measured stress at row ${yieldPoint.row}. Manually assigned YS.`) :
+      method !== "offset" ? "Choose a row with both measured strain and stress." :
+      fit ? "No offset-line intersection between the elastic fit and the peak of the measured stress–strain curve." :
+      "The offset method needs at least three strain–stress readings with a positive elastic slope.";
+    setResult("yield", yieldPoint ? yieldPoint.y : null, " MPa", yieldNote);
+    setResult("uts", maximum?.y ?? null, " MPa", maximum ?
+      `Highest numeric stress at ${stressCol}${maximum.row}.` :
+      `No numeric stress values in column ${stressCol} from the first data row onward.`);
+
+    const strainCol = column("strain");
+    const last = [...rows.entries()].reduce((latest, [row, cells]) => {
+      const value = cells.get(strainCol);
+      return row >= rowValue("first") && row > (latest?.row ?? 0) && number(value)
+        ? {row, x: value * ($("units").value === "percent" ? 0.01 : 1)} : latest;
+    }, null);
+    const difference = last && yieldPoint ? (last.x - yieldPoint.x) * 100 : null;
+    const ductilityNote = !last ? `No numeric values in strain column ${strainCol}.` :
+      !yieldPoint ? `Select a YS point to use the last strain at ${strainCol}${last.row}.` :
+      difference < 0 ? "The last numeric strain is below the YS strain. Check the selected point and strain column." :
+      `(${strainLabel(last.x)} − ${strainLabel(yieldPoint.x)}) × 100. Last numeric strain at ${strainCol}${last.row}.`;
+    setResult("ductility", difference !== null && difference >= 0 ? difference : null, "%", ductilityNote);
+    chartData = points.length ? { points, fit, yieldPoint, fitStart, fitEnd } : null;
+    $("plotTools").hidden = !chartData;
+    $("fitInfo").textContent = fit ?
+      `Fit rows ${fitStart}–${fitEnd} · slope ${decimal.format(fit.slope / 1000)} GPa · R² ${fit.r2.toFixed(3)}` :
+      "An elastic slope could not be fitted to the selected rows.";
+  } catch (error) {
+    $("analysisError").textContent = error.message;
+  }
+  draw();
+}
+
+function draw() {
+  const canvas = $("chart"), width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  plot = null;
+  if (!chartData) {
+    ctx.fillStyle = "#f4f8f8";
+    ctx.fillRect(0, 20, width, height - 40);
+    ctx.textAlign = "center";
+    ctx.font = "15px Segoe UI, sans-serif";
+    ctx.fillStyle = "#4a656c";
+    ctx.fillText("No curve loaded", width / 2, height / 2);
+    return;
+  }
+  const {points, fit, yieldPoint, fitStart, fitEnd} = chartData;
+  const edge = { l: 61, t: 17, r: 13, b: 48 };
+  const extent = points.reduce((range, p) => ({
+    minX: Math.min(range.minX, p.x), minY: Math.min(range.minY, p.y),
+    maxX: Math.max(range.maxX, p.x), maxY: Math.max(range.maxY, p.y)
+  }), { minX: 0, minY: 0, maxX: 0.00001, maxY: 1 });
+  const earlyPoints = points.filter(p => p.row <= fitEnd);
+  const earlyMax = earlyPoints.reduce((max, p) => Math.max(max, p.x), 0);
+  const zoomMax = Math.max(earlyMax * 1.6, yieldPoint ? yieldPoint.x * 1.15 : 0, 0.0025);
+  const visible = zoomEarly ? points.filter(p => p.x <= zoomMax) : points;
+  const yMax = (zoomEarly ? visible.reduce((max, p) => Math.max(max, p.y), 1) : extent.maxY) * 1.12;
+  const axisEnd = Math.max(extent.maxX * 1.07, fit ? 0.00215 : 0);
+  const offsetEnd = fit ? 0.002 + (yMax - fit.intercept) / fit.slope : 0;
+  const xMax = zoomEarly ? zoomMax : Math.max(axisEnd, Math.min(offsetEnd, axisEnd * 1.9));
+  const w = width - edge.l - edge.r, h = height - edge.t - edge.b;
+  const px = x => edge.l + (x - extent.minX) / (xMax - extent.minX) * w;
+  const py = y => edge.t + h - (y - extent.minY) / (yMax - extent.minY) * h;
+  plot = { edge, w, h, px, py, visible };
+  ctx.font = "12px Segoe UI, sans-serif";
+  ctx.fillStyle = "#4a656c";
+  for (let i = 0; i <= 5; i++) {
+    const x = extent.minX + (xMax - extent.minX) * i / 5;
+    const y = extent.minY + (yMax - extent.minY) * i / 5;
+    ctx.strokeStyle = "#deebeb";
+    ctx.beginPath();
+    ctx.moveTo(px(x), edge.t); ctx.lineTo(px(x), edge.t + h);
+    ctx.moveTo(edge.l, py(y)); ctx.lineTo(edge.l + w, py(y));
+    ctx.stroke();
+    ctx.textAlign = "center"; ctx.fillText((100 * x).toFixed(xMax >= 0.1 ? 1 : 2), px(x), height - 30);
+    ctx.textAlign = "right"; ctx.fillText(Number(y.toFixed(1)), edge.l - 7, py(y) + 4);
+  }
+  ctx.textAlign = "center";
+  ctx.fillText("Engineering strain (%)", edge.l + w / 2, height - 8);
+  ctx.save();
+  ctx.translate(13, edge.t + h / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("Engineering stress (MPa)", 0, 0);
+  ctx.restore();
+  ctx.save();
+  ctx.beginPath(); ctx.rect(edge.l, edge.t, w, h); ctx.clip();
+  if (fit) {
+    const start = Math.max(extent.minX, 0.002 - fit.intercept / fit.slope);
+    const end = Math.min(xMax, 0.002 + (yMax - fit.intercept) / fit.slope);
+    if (start < end) {
+      ctx.strokeStyle = "#a75c00";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(px(start), py(offsetStress(start, fit))); ctx.lineTo(px(end), py(offsetStress(end, fit))); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+  ctx.strokeStyle = "#00746d"; ctx.lineWidth = 2.3; ctx.beginPath();
+  points.forEach((p, i) => i ? ctx.lineTo(px(p.x), py(p.y)) : ctx.moveTo(px(p.x), py(p.y)));
+  ctx.stroke();
+  ctx.fillStyle = "#477da2";
+  for (const point of visible) {
+    if (!((point.row >= fitStart && point.row <= fitEnd) || point === firstFitPoint)) continue;
+    ctx.beginPath(); ctx.arc(px(point.x), py(point.y), point === firstFitPoint ? 6 : 3, 0, Math.PI * 2); ctx.fill();
+  }
+  if (yieldPoint) {
+    const x = px(yieldPoint.x), y = py(yieldPoint.y);
+    ctx.fillStyle = "#a75c00";
+    ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function initialize(rows) {
+  const normalize = value => String(value ?? "").trim().toLowerCase();
+  const isExport = normalize(get(rows, 2, "S")) === "strain 1" && normalize(get(rows, 2, "T")) === "stress 1";
+  let first = 3, strain = "S", stress = "T", units = "fraction";
+  if (!isExport) {
+    for (const [row, cells] of [...rows.entries()].slice(0, 25)) {
+      const entries = [...cells.entries()];
+      const x = entries.find(([, value]) => typeof value === "string" && /strain/i.test(value));
+      const y = entries.find(([, value]) => typeof value === "string" && /stress/i.test(value) && !/offset/i.test(value));
+      if (!x || !y) continue;
+      first = row + 1;
+      [strain] = x; [stress] = y;
+      if (/%|percent/i.test(x[1]) || /^\s*[(\[]?\s*(?:%|percent)\s*[)\]]?\s*$/i.test(String(get(rows, first, strain)))) units = "percent";
+      if (!number(get(rows, first, strain)) && number(get(rows, first + 1, strain))) first++;
+      break;
+    }
+  }
+  const points = pairedPoints(rows, first, strain, stress, units);
+  const maximum = peak(points);
+  const firstElastic = points[0]?.row ?? first;
+  const early = maximum && points.find(p => p.y >= maximum.y * 0.4);
+  const fitLast = isExport ? 16 : Math.max(points[2]?.row ?? firstElastic + 2, early?.row ?? firstElastic + 2);
+  const lastStrainRow = [...rows.keys()].reduce((last, row) =>
+    row >= first && number(get(rows, row, strain)) ? Math.max(last, row) : last, 0);
+  let savedYieldRow = null;
+  if (rows.formulas) {
+    for (const [row, cells] of [...rows.entries()].slice(0, 25)) {
+      for (const [col, value] of cells) {
+        if (normalize(value) !== "ductility") continue;
+        const formula = rows.formulas.get(col + (row + 1))?.replace(/[\s$]/g, "");
+        const match = formula && /^\(?([A-Z]+)(\d+)-([A-Z]+)(\d+)\)?(?:\*100)?$/i.exec(formula);
+        if (match && match[1].toUpperCase() === strain && match[3].toUpperCase() === strain &&
+            Number(match[2]) === lastStrainRow && points.some(point => point.row === Number(match[4]))) {
+          savedYieldRow = Number(match[4]);
+        }
+      }
+    }
+  }
+  const defaults = { first, strain, stress, units, fitFirst: firstElastic, fitLast,
+    yieldMethod: savedYieldRow ? "manual" : "offset", yieldRow: savedYieldRow ?? "" };
+  for (const [key, value] of Object.entries(defaults)) $(key).value = value;
+  if (savedYieldRow) $("pickInfo").textContent = "YS point restored from the saved ductility formula.";
+}
+async function selectSheet(token, index) {
+  const chosen = sheets[index];
+  if (!chosen) return;
+  const rows = await chosen.read();
+  if (token !== request) return;
+  currentRows = rows;
+  zoomEarly = false;
+  $("zoomFit").setAttribute("aria-pressed", "false");
+  setPicking("");
+  initialize(rows);
+  $("settings").hidden = false;
+  calculate();
+}
+function uploadError(error) {
+  $("status").textContent = error instanceof RangeError ? "The workbook is incomplete or its ZIP structure is invalid." : error.message;
+  $("status").className = "error";
+  $("settings").hidden = true;
+  chartData = null;
+  resetResults();
+  $("fitInfo").textContent = "Load a file to plot the measured curve.";
+  draw();
+}
+$("file").addEventListener("change", async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const token = ++request;
+  $("settings").hidden = true;
+  $("status").className = "";
+  $("status").textContent = "Reading file…";
+  try {
+    const parsed = await (/\.csv$/i.test(file.name) ? csvFile(file) : workbook(file));
+    if (token !== request) return;
+    sheets = parsed;
+    $("sheet").replaceChildren(...sheets.map((sheet, index) => new Option(sheet.name, index)));
+    await selectSheet(token, 0);
+    if (token === request) $("status").textContent = file.name;
+  } catch (error) { if (token === request) uploadError(error); }
+  finally { if (token === request) event.target.value = ""; }
+});
+$("sheet").addEventListener("change", async event => {
+  const token = ++request;
+  try { await selectSheet(token, Number(event.target.value)); }
+  catch (error) { if (token === request) uploadError(error); }
+});
+function setPicking(mode) {
+  pickMode = mode;
+  firstFitPoint = null;
+  $("pickFit").setAttribute("aria-pressed", String(mode === "fit"));
+  $("pickYield").setAttribute("aria-pressed", String(mode === "yield"));
+  $("chart").dataset.picking = String(Boolean(mode));
+  $("pickInfo").textContent = mode === "fit" ? "Click the first measured point in the elastic region." :
+    mode === "yield" ? "Click a measured point on the curve to use as YS." : "";
+  draw();
+}
+$("pickFit").addEventListener("click", () => setPicking(pickMode === "fit" ? "" : "fit"));
+$("pickYield").addEventListener("click", () => setPicking(pickMode === "yield" ? "" : "yield"));
+$("zoomFit").addEventListener("click", () => {
+  zoomEarly = !zoomEarly;
+  $("zoomFit").setAttribute("aria-pressed", String(zoomEarly));
+  draw();
+});
+$("yieldMethod").addEventListener("change", calculate);
+$("yieldRow").addEventListener("change", () => {
+  if ($("yieldRow").value) $("yieldMethod").value = "manual";
+  calculate();
+});
+$("chart").addEventListener("click", event => {
+  if (!pickMode || !plot) return;
+  const {left, top} = $("chart").getBoundingClientRect();
+  const {px, py, edge, w, h, visible} = plot;
+  const x = event.clientX - left, y = event.clientY - top;
+  if (x < edge.l - 5 || x > edge.l + w + 5 || y < edge.t - 5 || y > edge.t + h + 5) return;
+  let closest, distance = 28 ** 2;
+  for (const point of visible) {
+    const candidate = (px(point.x) - x) ** 2 + (py(point.y) - y) ** 2;
+    if (candidate >= distance) continue;
+    closest = point;
+    distance = candidate;
+  }
+  if (!closest) {
+    $("pickInfo").textContent = "Click closer to a measured point. Zoom in for finer selection.";
+    return;
+  }
+  if (pickMode === "yield") {
+    $("yieldRow").value = closest.row;
+    $("yieldMethod").value = "manual";
+  } else if (!firstFitPoint) {
+    firstFitPoint = closest;
+    $("pickInfo").textContent = `First point at row ${closest.row}. Click the other end of the elastic region.`;
+    draw();
+    return;
+  } else {
+    $("fitFirst").value = Math.min(firstFitPoint.row, closest.row);
+    $("fitLast").value = Math.max(firstFitPoint.row, closest.row);
+    $("yieldMethod").value = "offset";
+  }
+  setPicking("");
+  calculate();
+});
+$("settings").addEventListener("submit", event => { event.preventDefault(); calculate(); });
+new ResizeObserver(draw).observe($("chart"));
+draw();
+</script>
+</body>
+</html>
+
+
+
+
+
+
